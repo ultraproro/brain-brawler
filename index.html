@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- Replaced by the value of `flutter build web --base-href`, e.g. /brain-brawler/ on GitHub Pages. -->
+  <base href="/brain-brawler/">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Leo and Zoe's Brain Brawler: an arcade brawler that trains chess squares and piano notes.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#4E1FB8">
+  <meta name="color-scheme" content="dark">
+
+  <!-- Installed app on iPad / iPhone (Add to Home Screen). -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Brain Brawler">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <title>Leo and Zoe's Brain Brawler</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body { margin: 0; height: 100%; background: #2A1B6E; overscroll-behavior: none; touch-action: none;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    #bb-splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 18px; background: linear-gradient(#7B3FF2, #2A1B6E);
+      font-family: system-ui, sans-serif; color: #fff; transition: opacity .35s; z-index: 10; }
+    #bb-splash img { width: 120px; height: 120px; border-radius: 28px; box-shadow: 0 8px 24px #0006;
+      animation: bb-bounce 1.2s ease-in-out infinite alternate; }
+    #bb-splash .t1 { font-size: 18px; font-weight: 700; color: #FFC928; letter-spacing: .5px; }
+    #bb-splash .t2 { font-size: 30px; font-weight: 900; letter-spacing: 1px; }
+    #bb-splash .t3 { font-size: 14px; opacity: .8; }
+    @keyframes bb-bounce { from { transform: translateY(0) } to { transform: translateY(-10px) } }
+  </style>
+</head>
+<body>
+  <div id="bb-splash" aria-label="Loading">
+    <img src="icons/Icon-192.png" alt="">
+    <div class="t1">Leo and Zoe's</div>
+    <div class="t2">BRAIN BRAWLER</div>
+    <div class="t3">Loading…</div>
+  </div>
+  <script>
+    // Hide the loading screen once Flutter has drawn its first frame.
+    window.addEventListener('flutter-first-frame', function () {
+      var s = document.getElementById('bb-splash');
+      if (!s) return;
+      s.style.opacity = '0';
+      setTimeout(function () { s.remove(); }, 400);
+    });
+    // Prefer landscape where the browser allows it (installed app on Android).
+    try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(function () {}); } catch (e) {}
+  </script>
+  <script src="bb_pwa.js"></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
