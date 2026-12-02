@@ -2,7 +2,8 @@
 //
 //  bbPwa   - service worker registration and safe, user-timed updates
 //  bbVault - optional encrypted storage of the GitHub token (IndexedDB + WebCrypto)
-//  bbAudio - low-latency piano notes (Web Audio) and the first-touch audio unlock
+//  bbAudio - all sound (effects, piano notes, music) through one Web Audio context,
+//            unlocked on the first touch, paused while the app is hidden
 //
 // No secrets live in this file or anywhere in the web build.
 (function () {
@@ -22,6 +23,18 @@
     });
   }
 
+  // Browser APIs that can hang on a bad connection or a buggy browser are
+  // given a time limit, so nothing waits for ever.
+  function withLimit(promise, ms, what) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error(what + ' took longer than ' + ms / 1000 + ' s')); }, ms);
+      promise.then(
+        function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); }
+      );
+    });
+  }
+
   function secure() {
     return location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   }
@@ -31,11 +44,15 @@
     reg.addEventListener('updatefound', function () {
       var worker = reg.installing;
       if (!worker) return;
-      // The first install just caches the app for offline use.
-      if (navigator.serviceWorker.controller) emit({ status: 'downloading' });
+      // The first install just caches the app for offline use: it is an
+      // update only if another version was already running. (Safari reports
+      // "installed" after the first worker has taken control, so the
+      // controller cannot be checked then.)
+      var isUpdate = !!navigator.serviceWorker.controller;
+      if (isUpdate) emit({ status: 'downloading' });
       worker.addEventListener('statechange', function () {
         if (worker.state === 'installed') {
-          emit({ status: navigator.serviceWorker.controller ? 'ready' : 'current' });
+          emit({ status: isUpdate && reg.waiting === worker ? 'ready' : 'current' });
         } else if (worker.state === 'redundant' && state.status === 'downloading') {
           // A failed download leaves the current version in place; the next check retries.
           emit({ status: 'error', error: 'the download did not finish' });
@@ -47,16 +64,30 @@
   var registered = (function () {
     if (!('serviceWorker' in navigator) || !secure()) return Promise.resolve(null);
     // A new version takes over only when the app asks (between games), so
-    // reload once the new worker controls the page.
+    // reload once the new worker controls the page. On the very first visit
+    // the first worker also takes control of the page: that is not an
+    // update, and reloading then would restart the app under the child's
+    // fingers, so it is ignored.
+    var hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController) { hadController = true; return; }
       if (reloading) return;
       reloading = true;
       location.reload();
     });
     // updateViaCache 'none': the browser always asks the server for sw.js,
     // so devices cannot get stuck on an old version through HTTP caching.
-    return navigator.serviceWorker
-      .register('sw.js', { updateViaCache: 'none' })
+    // register() can stay pending for ever in an installed app window that
+    // is already controlled (seen in Chrome): after 10 s, use the existing
+    // registration instead, so update checks still work.
+    return withLimit(navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }), 10000, 'service worker registration')
+      .catch(function (e) {
+        try { console.warn('[Brain Brawler update] ' + String((e && e.message) || e) + '; using the existing registration'); } catch (x) { /* no console */ }
+        return withLimit(navigator.serviceWorker.getRegistration(), 5000, 'service worker lookup').then(function (reg) {
+          if (!reg) throw e;
+          return reg;
+        });
+      })
       .then(function (reg) {
         registration = reg;
         emit({ status: 'idle' });
@@ -70,8 +101,8 @@
   })();
 
   function latestVersion() {
-    return fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
+    return withLimit(fetch('version.json?t=' + Date.now(), { cache: 'no-store' }), 15000, 'version check')
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (j) {
         if (j && j.version) emit({ latest: j.version + (j.build_number ? '+' + j.build_number : '') });
         return true;
@@ -84,15 +115,17 @@
       if (!reg) return JSON.stringify(state);
       if (state.status !== 'ready') emit({ status: 'checking', error: null });
       return latestVersion().then(function (online) {
-        if (!online && !navigator.onLine) {
+        // The update server could not be reached. (navigator.onLine is not
+        // trusted: on Android it often says "online" on a dead connection.)
+        if (!online) {
           if (state.status !== 'ready') emit({ status: 'offline' });
           return JSON.stringify(state);
         }
-        return reg.update().then(
+        return withLimit(reg.update(), 30000, 'update download start').then(
           function () {
             if (reg.waiting && navigator.serviceWorker.controller) emit({ status: 'ready' });
             else if (reg.installing) emit({ status: navigator.serviceWorker.controller ? 'downloading' : 'current' });
-            else if (state.status !== 'ready') emit({ status: 'current' });
+            else emit({ status: 'current' }); // nothing waiting: never "ready"
             return JSON.stringify(state);
           },
           function () {
@@ -151,10 +184,12 @@
 
   function db() {
     return new Promise(function (resolve, reject) {
+      // Some Safari versions never answer the first open: give up after 5 s.
+      var timer = setTimeout(function () { reject(new Error('IndexedDB did not open')); }, 5000);
       var req = indexedDB.open(DB, 1);
       req.onupgradeneeded = function () { req.result.createObjectStore(STORE); };
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
+      req.onsuccess = function () { clearTimeout(timer); resolve(req.result); };
+      req.onerror = function () { clearTimeout(timer); reject(req.error); };
     });
   }
 
@@ -184,6 +219,11 @@
     });
   }
 
+  // Only the kind of error is logged, never the token.
+  function vaultProblem(what, e) {
+    try { console.warn('[Brain Brawler vault] ' + what + ' failed: ' + ((e && e.name) || 'error')); } catch (x) { /* no console */ }
+  }
+
   window.bbVault = {
     available: vaultAvailable,
     save: function (text) {
@@ -196,7 +236,7 @@
             .then(function (ct) { return put('token', { iv: iv, ct: ct }); });
         })
         .then(function () { return true; })
-        .catch(function () { return false; });
+        .catch(function (e) { vaultProblem('save', e); return false; });
     },
     load: function () {
       if (!vaultAvailable) return Promise.resolve(null);
@@ -208,19 +248,20 @@
             .decrypt({ name: 'AES-GCM', iv: t.iv }, k, t.ct)
             .then(function (pt) { return new TextDecoder().decode(pt); });
         })
-        .catch(function () { return null; });
+        .catch(function (e) { vaultProblem('load', e); return null; });
     },
     clear: function () {
       if (!vaultAvailable) return Promise.resolve();
-      return Promise.all([del('token'), del('key')]).catch(function () {});
+      return Promise.all([del('token'), del('key')]).catch(function (e) { vaultProblem('clear', e); });
     },
   };
 
-  // ------------------------------------------------ piano notes and music
+  // ------------------------------------- sound effects, piano notes and music
   //
-  // Both play through one Web Audio context, never through <audio> elements:
+  // All play through one Web Audio context, never through <audio> elements:
   // in an installed app on Android an <audio> element may never finish
-  // starting (its play() promise stays pending), which silenced the music.
+  // starting (its play() promise stays pending), and on iOS <audio> playback
+  // interrupts other sound. One engine behaves the same on every device.
   // Decoded buffers come from fetch(), so the service worker cache serves
   // them offline exactly like every other file.
   var ctx = null;
@@ -303,17 +344,58 @@
       .then(function (data) { return decode(c, data); });
   }
 
-  function load(midi, url) {
-    if (buffers[midi]) return Promise.resolve(buffers[midi]);
-    if (loading[midi]) return loading[midi];
-    loading[midi] = fetchBuffer(url)
-      .then(function (buf) { buffers[midi] = buf; delete loading[midi]; return buf; })
+  // Sound effects and piano notes: decoded once, kept by name.
+  var urls = {};
+  var voices = {};
+  function load(name, url) {
+    urls[name] = url;
+    if (buffers[name]) return Promise.resolve(buffers[name]);
+    if (loading[name]) return loading[name];
+    loading[name] = fetchBuffer(url)
+      .then(function (buf) { buffers[name] = buf; delete loading[name]; return buf; })
       .catch(function (e) {
-        delete loading[midi];
-        note('warn', 'piano note ' + fileName(url) + ' failed to load: ' + errorText(e));
+        delete loading[name];
+        note('warn', 'sound ' + fileName(url) + ' failed to load: ' + errorText(e));
         return null;
       });
-    return loading[midi];
+    return loading[name];
+  }
+
+  function sound(name, volume, maxVoices) {
+    var c = audioContext();
+    if (!c) return;
+    if (c.state !== 'running') {
+      resume('sound');
+      // Not during a touch: the sound would only come out (late) once sound
+      // is allowed, so skip it. During a touch it starts a moment later.
+      var touching = navigator.userActivation ? navigator.userActivation.isActive : true;
+      if (!touching) return;
+    }
+    var buf = buffers[name];
+    if (!buf) { if (urls[name]) load(name, urls[name]); return; }
+    try {
+      var playing = voices[name] || (voices[name] = []);
+      // Too many copies at once (rapid taps): the oldest one makes way.
+      while (playing.length >= Math.max(1, maxVoices || 4)) {
+        var old = playing.shift();
+        try { old.stop(0); } catch (e) { /* already ended */ }
+      }
+      var src = c.createBufferSource();
+      src.buffer = buf;
+      var gain = c.createGain();
+      gain.gain.value = volume;
+      src.connect(gain);
+      gain.connect(c.destination);
+      src.onended = function () {
+        var i = playing.indexOf(src);
+        if (i >= 0) playing.splice(i, 1);
+        try { gain.disconnect(); } catch (e) { /* ignore */ }
+      };
+      src.start(0);
+      playing.push(src);
+    } catch (e) {
+      note('warn', 'sound ' + name + ' failed: ' + errorText(e));
+    }
   }
 
   // --- background music: one looping track at a time.
@@ -430,29 +512,12 @@
   window.addEventListener('pageshow', function () { resume('pageshow'); musicUpdate(); });
 
   window.bbAudio = {
-    /** Number of decoded piano notes (used by tool/pwa_browser_check.mjs). */
-    loaded: function () { return Object.keys(buffers).length; },
-    preload: function (firstMidi, urls) {
-      for (var i = 0; i < urls.length; i++) load(firstMidi + i, urls[i]);
+    /** Number of decoded sounds whose name starts with prefix (all if none). */
+    loaded: function (prefix) {
+      return Object.keys(buffers).filter(function (k) { return !prefix || k.indexOf(prefix) === 0; }).length;
     },
-    play: function (midi, url, volume) {
-      var c = audioContext();
-      if (!c) return;
-      if (c.state !== 'running') resume('piano');
-      var buf = buffers[midi];
-      if (!buf) { load(midi, url); return; }
-      try {
-        var src = c.createBufferSource();
-        src.buffer = buf;
-        var gain = c.createGain();
-        gain.gain.value = volume;
-        src.connect(gain);
-        gain.connect(c.destination);
-        src.start(0);
-      } catch (e) {
-        note('warn', 'piano note ' + midi + ' failed: ' + errorText(e));
-      }
-    },
+    load: function (name, url) { load(name, url); },
+    sound: sound,
     musicPlay: musicPlay,
     musicStop: function () {
       if (music.wanted) note('info', 'music stopped');
@@ -477,6 +542,7 @@
     diagnostics: function () {
       return JSON.stringify({
         context: ctx ? ctx.state : 'not created',
+        sounds: Object.keys(buffers).length,
         music: musicState(),
         track: music.url ? fileName(music.url) : null,
         starts: music.starts,
