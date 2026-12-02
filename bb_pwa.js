@@ -216,53 +216,218 @@
     },
   };
 
-  // --------------------------------------------------------- piano audio
+  // ------------------------------------------------ piano notes and music
+  //
+  // Both play through one Web Audio context, never through <audio> elements:
+  // in an installed app on Android an <audio> element may never finish
+  // starting (its play() promise stays pending), which silenced the music.
+  // Decoded buffers come from fetch(), so the service worker cache serves
+  // them offline exactly like every other file.
   var ctx = null;
   var buffers = {};
   var loading = {};
+  var log = [];
+
+  // Diagnostics: kept in memory (last 40 lines), printed to the console.
+  // Only file names, states and error messages: never tokens or player data.
+  function note(level, text) {
+    var line = new Date().toISOString().slice(11, 19) + ' ' + text;
+    log.push(line);
+    if (log.length > 40) log.shift();
+    var out = level === 'warn' ? console.warn : console.info;
+    try { out.call(console, '[Brain Brawler audio] ' + text); } catch (e) { /* no console */ }
+  }
+  function errorText(e) { return String((e && (e.name ? e.name + ': ' : '') + (e.message || '')) || e); }
+  function fileName(url) { return String(url).split('?')[0].split('/').pop(); }
 
   function audioContext() {
     if (ctx) return ctx;
     var C = window.AudioContext || window.webkitAudioContext;
-    if (!C) return null;
-    try { ctx = new C(); } catch (e) { ctx = null; }
+    if (!C) { note('warn', 'Web Audio is not available in this browser'); return null; }
+    try {
+      ctx = new C();
+      note('info', 'audio context created (' + ctx.state + ')');
+      ctx.onstatechange = function () {
+        note('info', 'audio context ' + ctx.state);
+        if (ctx.state === 'running') musicUpdate();
+      };
+    } catch (e) {
+      note('warn', 'audio context could not be created: ' + errorText(e));
+      ctx = null;
+    }
     return ctx;
   }
 
-  // Browsers only allow sound after the first touch or click: resume the
-  // audio context then (and play a silent sound, which iOS needs).
-  function unlock() {
+  function resume(why) {
     var c = audioContext();
-    if (!c) return;
-    if (c.state !== 'running' && c.resume) c.resume().catch(function () {});
+    if (!c || c.state === 'running' || !c.resume || document.hidden) return;
+    c.resume().then(musicUpdate, function (e) { note('warn', 'audio context resume (' + why + ') failed: ' + errorText(e)); });
+  }
+
+  // Browsers only allow sound after a touch, click or key press: resume the
+  // audio context on every one while it is not running (the first touch, and
+  // again after Android or iOS interrupted or suspended it), and play a
+  // silent sound, which iOS needs.
+  function unlock(event) {
+    var c = audioContext();
+    if (!c || c.state === 'running') return;
+    resume(event.type);
     try {
       var b = c.createBuffer(1, 1, 22050);
       var src = c.createBufferSource();
       src.buffer = b;
       src.connect(c.destination);
       src.start(0);
-    } catch (e) { /* ignore */ }
+    } catch (e) { note('warn', 'silent unlock sound failed: ' + errorText(e)); }
   }
-  ['pointerdown', 'touchend', 'keydown'].forEach(function (ev) {
+  ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'keydown'].forEach(function (ev) {
     window.addEventListener(ev, unlock, { capture: true, passive: true });
   });
 
-  function load(midi, url) {
-    if (buffers[midi] || loading[midi]) return loading[midi] || Promise.resolve(buffers[midi]);
+  function decode(c, data) {
+    return new Promise(function (resolve, reject) {
+      // Callback form for older Safari.
+      var p = c.decodeAudioData(data, resolve, reject);
+      if (p && p.catch) p.catch(reject);
+    });
+  }
+
+  function fetchBuffer(url) {
     var c = audioContext();
-    if (!c) return Promise.resolve(null);
-    loading[midi] = fetch(url)
-      .then(function (r) { return r.arrayBuffer(); })
-      .then(function (data) {
-        return new Promise(function (resolve, reject) {
-          // Callback form for older Safari.
-          c.decodeAudioData(data, resolve, reject);
-        });
+    if (!c) return Promise.reject(new Error('no Web Audio'));
+    return fetch(url)
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.arrayBuffer();
       })
+      .then(function (data) { return decode(c, data); });
+  }
+
+  function load(midi, url) {
+    if (buffers[midi]) return Promise.resolve(buffers[midi]);
+    if (loading[midi]) return loading[midi];
+    loading[midi] = fetchBuffer(url)
       .then(function (buf) { buffers[midi] = buf; delete loading[midi]; return buf; })
-      .catch(function () { delete loading[midi]; return null; });
+      .catch(function (e) {
+        delete loading[midi];
+        note('warn', 'piano note ' + fileName(url) + ' failed to load: ' + errorText(e));
+        return null;
+      });
     return loading[midi];
   }
+
+  // --- background music: one looping track at a time.
+  var music = {
+    url: null, volume: 1, wanted: false, paused: false,
+    buffer: null, loadingUrl: null, source: null, gain: null,
+    startedAt: 0, offset: 0, starts: 0, error: null, waitingLogged: false,
+  };
+  var musicBuffers = {};
+
+  function musicState() {
+    if (!music.wanted) return 'stopped';
+    if (music.paused) return 'paused';
+    if (music.source) return 'playing';
+    if (music.error) return 'error';
+    if (!music.buffer) return 'loading';
+    if (document.hidden) return 'paused';
+    return 'waiting-for-touch';
+  }
+
+  function stopSource() {
+    var c = ctx;
+    if (!music.source) return;
+    if (c && music.buffer) {
+      music.offset = (music.offset + c.currentTime - music.startedAt) % music.buffer.duration;
+    }
+    try { music.source.stop(0); } catch (e) { /* already stopped */ }
+    try { music.source.disconnect(); } catch (e) { /* ignore */ }
+    music.source = null;
+  }
+
+  // Starts the wanted track when everything it needs is there; called again
+  // whenever something changes (loaded, unlocked, visible, resumed).
+  function musicUpdate() {
+    var c = ctx;
+    if (!music.wanted || music.paused || document.hidden) { stopSource(); return; }
+    if (music.source || !music.buffer || !c) return;
+    if (c.state !== 'running') {
+      if (!music.waitingLogged) note('info', 'music ' + fileName(music.url) + ' is ready; waiting for the browser to allow sound (a tap)');
+      music.waitingLogged = true;
+      return;
+    }
+    try {
+      var src = c.createBufferSource();
+      src.buffer = music.buffer;
+      src.loop = true;
+      if (!music.gain) {
+        music.gain = c.createGain();
+        music.gain.connect(c.destination);
+      }
+      music.gain.gain.value = music.volume;
+      src.connect(music.gain);
+      src.start(0, music.offset % music.buffer.duration);
+      music.source = src;
+      music.startedAt = c.currentTime;
+      music.starts++;
+      music.error = null;
+      music.waitingLogged = false;
+      note('info', 'music ' + fileName(music.url) + ' playing');
+    } catch (e) {
+      music.error = errorText(e);
+      note('warn', 'music ' + fileName(music.url) + ' could not start: ' + music.error);
+    }
+  }
+
+  function musicPlay(url, volume) {
+    music.wanted = true;
+    music.paused = false;
+    music.volume = volume;
+    if (music.gain) music.gain.gain.value = volume;
+    if (music.url === url && (music.buffer || music.loadingUrl === url)) {
+      resume('music');
+      musicUpdate();
+      return;
+    }
+    stopSource();
+    music.url = url;
+    music.offset = 0;
+    music.error = null;
+    music.buffer = musicBuffers[url] || null;
+    if (music.buffer) { resume('music'); musicUpdate(); return; }
+    music.loadingUrl = url;
+    note('info', 'music ' + fileName(url) + ' loading');
+    fetchBuffer(url).then(
+      function (buf) {
+        musicBuffers[url] = buf;
+        if (music.loadingUrl === url) music.loadingUrl = null;
+        if (music.url !== url) return;
+        music.buffer = buf;
+        musicUpdate();
+      },
+      function (e) {
+        if (music.loadingUrl === url) music.loadingUrl = null;
+        if (music.url !== url) return;
+        music.error = 'could not load ' + fileName(url) + ': ' + errorText(e);
+        note('warn', 'music ' + music.error);
+      }
+    );
+  }
+
+  // The app is hidden (home button, app switcher, screen off): stop the
+  // music and let the device sleep; carry on where it was on return.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      stopSource();
+      if (ctx && ctx.state === 'running' && ctx.suspend) ctx.suspend().catch(function () {});
+      note('info', 'app hidden: sound paused');
+    } else {
+      note('info', 'app visible again');
+      resume('visible');
+      musicUpdate();
+    }
+  });
+  window.addEventListener('pageshow', function () { resume('pageshow'); musicUpdate(); });
 
   window.bbAudio = {
     /** Number of decoded piano notes (used by tool/pwa_browser_check.mjs). */
@@ -273,16 +438,51 @@
     play: function (midi, url, volume) {
       var c = audioContext();
       if (!c) return;
-      if (c.state !== 'running' && c.resume) c.resume().catch(function () {});
+      if (c.state !== 'running') resume('piano');
       var buf = buffers[midi];
       if (!buf) { load(midi, url); return; }
-      var src = c.createBufferSource();
-      src.buffer = buf;
-      var gain = c.createGain();
-      gain.gain.value = volume;
-      src.connect(gain);
-      gain.connect(c.destination);
-      src.start(0);
+      try {
+        var src = c.createBufferSource();
+        src.buffer = buf;
+        var gain = c.createGain();
+        gain.gain.value = volume;
+        src.connect(gain);
+        gain.connect(c.destination);
+        src.start(0);
+      } catch (e) {
+        note('warn', 'piano note ' + midi + ' failed: ' + errorText(e));
+      }
+    },
+    musicPlay: musicPlay,
+    musicStop: function () {
+      if (music.wanted) note('info', 'music stopped');
+      music.wanted = false;
+      music.paused = false;
+      stopSource();
+      music.offset = 0;
+    },
+    musicPause: function () {
+      if (!music.wanted || music.paused) return;
+      music.paused = true;
+      stopSource();
+      note('info', 'music paused');
+    },
+    musicResume: function () {
+      if (!music.wanted || !music.paused) return;
+      music.paused = false;
+      resume('music');
+      musicUpdate();
+    },
+    /** JSON: audio context state, music state and the recent audio log. */
+    diagnostics: function () {
+      return JSON.stringify({
+        context: ctx ? ctx.state : 'not created',
+        music: musicState(),
+        track: music.url ? fileName(music.url) : null,
+        starts: music.starts,
+        error: music.error,
+        log: log.slice(),
+      });
     },
   };
 })();

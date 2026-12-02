@@ -9,7 +9,7 @@
 // deleted. Player data is in local storage and IndexedDB and is never touched.
 'use strict';
 
-const VERSION = '1.2.1+5-c1e40c1ac44c';
+const VERSION = '1.2.3+7-aa215e1016d7';
 const ASSETS = [
   "assets/AssetManifest.bin",
   "assets/AssetManifest.bin.json",
@@ -167,7 +167,7 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(CACHE);
       const key = request.mode === 'navigate' || path === '' ? 'index.html' : path;
       const hit = await cache.match(key);
-      if (hit) return hit;
+      if (hit) return request.headers.has('range') ? partial(request, hit) : hit;
       try {
         return await fetch(request);
       } catch (error) {
@@ -181,6 +181,31 @@ self.addEventListener('fetch', (event) => {
     })()
   );
 });
+
+// Audio and video elements ask for byte ranges ("Range: bytes=0-"). Answer
+// those from the cache with a proper 206 partial response: some browsers
+// (Safari, and Chrome in installed apps) refuse to play media otherwise.
+async function partial(request, response) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range').trim());
+  const body = await response.blob();
+  const size = body.size;
+  let start = m && m[1] !== '' ? Number(m[1]) : NaN;
+  let end = m && m[2] !== '' ? Number(m[2]) : size - 1;
+  if (m && m[1] === '' && m[2] !== '') {
+    // "bytes=-500": the last 500 bytes.
+    start = Math.max(0, size - Number(m[2]));
+    end = size - 1;
+  }
+  if (!m || Number.isNaN(start) || start >= size || end < start) {
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  }
+  end = Math.min(end, size - 1);
+  const headers = new Headers(response.headers);
+  headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+  headers.set('Content-Length', String(end - start + 1));
+  headers.set('Accept-Ranges', 'bytes');
+  return new Response(body.slice(start, end + 1, body.type), { status: 206, statusText: 'Partial Content', headers });
+}
 
 async function runtimeCache(request) {
   const cache = await caches.open(RUNTIME);
