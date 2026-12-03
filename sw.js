@@ -9,7 +9,7 @@
 // deleted. Player data is in local storage and IndexedDB and is never touched.
 'use strict';
 
-const VERSION = '1.3.0+9-4990cf6a1506';
+const VERSION = '1.4.0+10-00830c67d81f';
 const ASSETS = [
   "assets/AssetManifest.bin",
   "assets/AssetManifest.bin.json",
@@ -22,9 +22,24 @@ const ASSETS = [
   "assets/assets/audio/go.wav",
   "assets/assets/audio/hit.wav",
   "assets/assets/audio/hit_big.wav",
-  "assets/assets/audio/music_battle.wav",
-  "assets/assets/audio/music_intense.wav",
-  "assets/assets/audio/music_menu.wav",
+  "assets/assets/audio/music/boss_0.ogg",
+  "assets/assets/audio/music/boss_1.ogg",
+  "assets/assets/audio/music/boss_2.ogg",
+  "assets/assets/audio/music/hoedown_0.ogg",
+  "assets/assets/audio/music/hoedown_1.ogg",
+  "assets/assets/audio/music/hoedown_2.ogg",
+  "assets/assets/audio/music/idol_0.ogg",
+  "assets/assets/audio/music/idol_1.ogg",
+  "assets/assets/audio/music/idol_2.ogg",
+  "assets/assets/audio/music/neon_0.ogg",
+  "assets/assets/audio/music/neon_1.ogg",
+  "assets/assets/audio/music/neon_2.ogg",
+  "assets/assets/audio/music/rave_0.ogg",
+  "assets/assets/audio/music/rave_1.ogg",
+  "assets/assets/audio/music/rave_2.ogg",
+  "assets/assets/audio/music/theme_0.ogg",
+  "assets/assets/audio/music/theme_1.ogg",
+  "assets/assets/audio/music/theme_2.ogg",
   "assets/assets/audio/ouch.wav",
   "assets/assets/audio/piano/p43.wav",
   "assets/assets/audio/piano/p44.wav",

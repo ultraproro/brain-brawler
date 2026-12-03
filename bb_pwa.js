@@ -380,109 +380,212 @@
     }
   }
 
-  // --- background music: one looping track at a time.
+  // --- background music: one looping track at a time, made of stems that
+  // play in sample-exact sync: stem 0 is the base mix, stems 1 and 2 are
+  // intensity layers faded in and out by musicLevel() without restarting.
+  // Each file carries `pad` seconds of wrapped audio at both ends, so the
+  // loop runs from pad to (duration - pad) with no click at the seam.
   var music = {
-    url: null, volume: 1, wanted: false, paused: false,
-    buffer: null, loadingUrl: null, source: null, gain: null,
-    startedAt: 0, offset: 0, starts: 0, error: null, waitingLogged: false,
+    key: null, urls: [], pad: 0, volume: 1, level: 0, wanted: false, paused: false,
+    buffers: [], sources: [], gains: [], master: null,
+    startedAt: 0, startPos: 0, pos: 0, starts: 0, error: null, waitingLogged: false,
   };
-  var musicBuffers = {};
+  var musicBuffers = {}; // url -> decoded buffer (current and previous track only)
+  var musicLoading = {}; // url -> promise
+  var previousUrls = [];
+
+  function loopLength() {
+    var b = music.buffers[0];
+    return b ? Math.max(0.05, b.duration - 2 * music.pad) : 0;
+  }
 
   function musicState() {
     if (!music.wanted) return 'stopped';
     if (music.paused) return 'paused';
-    if (music.source) return 'playing';
+    if (music.sources[0]) return 'playing';
     if (music.error) return 'error';
-    if (!music.buffer) return 'loading';
+    if (!music.buffers[0]) return 'loading';
     if (document.hidden) return 'paused';
     return 'waiting-for-touch';
   }
 
-  function stopSource() {
+  // Loop position (seconds after loopStart) at context time `when`.
+  function positionAt(when) {
+    var len = loopLength();
+    if (!len) return 0;
+    var p = (music.startPos + when - music.startedAt) % len;
+    return p < 0 ? p + len : p;
+  }
+
+  function stopSources() {
     var c = ctx;
-    if (!music.source) return;
-    if (c && music.buffer) {
-      music.offset = (music.offset + c.currentTime - music.startedAt) % music.buffer.duration;
+    if (!music.sources.some(Boolean)) return;
+    if (c && music.sources[0]) music.pos = positionAt(c.currentTime);
+    music.sources.forEach(function (src) {
+      if (!src) return;
+      try { src.stop(0); } catch (e) { /* already stopped */ }
+      try { src.disconnect(); } catch (e) { /* ignore */ }
+    });
+    music.sources = [];
+  }
+
+  function layerTarget(i) {
+    return i === 0 || music.level >= i ? 1 : 0;
+  }
+
+  // Starts stem i at context time `when`, at the loop position for that time.
+  function startStem(c, i, when) {
+    var buf = music.buffers[i];
+    if (!buf || music.sources[i]) return;
+    if (!music.master) {
+      music.master = c.createGain();
+      music.master.connect(c.destination);
     }
-    try { music.source.stop(0); } catch (e) { /* already stopped */ }
-    try { music.source.disconnect(); } catch (e) { /* ignore */ }
-    music.source = null;
+    if (!music.gains[i]) {
+      music.gains[i] = c.createGain();
+      music.gains[i].connect(music.master);
+    }
+    var g = music.gains[i].gain;
+    if (g.cancelScheduledValues) g.cancelScheduledValues(0);
+    g.value = layerTarget(i);
+    var src = c.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.loopStart = music.pad;
+    src.loopEnd = Math.max(music.pad + 0.05, buf.duration - music.pad);
+    src.connect(music.gains[i]);
+    src.start(when, music.pad + positionAt(when));
+    music.sources[i] = src;
   }
 
   // Starts the wanted track when everything it needs is there; called again
-  // whenever something changes (loaded, unlocked, visible, resumed).
+  // whenever something changes (a stem loaded, unlocked, visible, resumed).
   function musicUpdate() {
     var c = ctx;
-    if (!music.wanted || music.paused || document.hidden) { stopSource(); return; }
-    if (music.source || !music.buffer || !c) return;
+    if (!music.wanted || music.paused || document.hidden) { stopSources(); return; }
+    if (!music.buffers[0] || !c) return;
     if (c.state !== 'running') {
-      if (!music.waitingLogged) note('info', 'music ' + fileName(music.url) + ' is ready; waiting for the browser to allow sound (a tap)');
+      if (!music.waitingLogged) note('info', 'music ' + fileName(music.key) + ' is ready; waiting for the browser to allow sound (a tap)');
       music.waitingLogged = true;
       return;
     }
     try {
-      var src = c.createBufferSource();
-      src.buffer = music.buffer;
-      src.loop = true;
-      if (!music.gain) {
-        music.gain = c.createGain();
-        music.gain.connect(c.destination);
+      if (!music.sources[0]) {
+        var when = c.currentTime + 0.02;
+        music.startedAt = when;
+        music.startPos = music.pos;
+        for (var i = 0; i < music.buffers.length; i++) startStem(c, i, when);
+        music.master.gain.value = music.volume;
+        music.starts++;
+        music.error = null;
+        music.waitingLogged = false;
+        note('info', 'music ' + fileName(music.key) + ' playing (' + music.buffers.filter(Boolean).length + ' stems)');
+      } else {
+        // A layer that finished loading joins in step with the others.
+        for (var j = 1; j < music.buffers.length; j++) {
+          if (music.buffers[j] && !music.sources[j]) startStem(c, j, c.currentTime + 0.05);
+        }
       }
-      music.gain.gain.value = music.volume;
-      src.connect(music.gain);
-      src.start(0, music.offset % music.buffer.duration);
-      music.source = src;
-      music.startedAt = c.currentTime;
-      music.starts++;
-      music.error = null;
-      music.waitingLogged = false;
-      note('info', 'music ' + fileName(music.url) + ' playing');
     } catch (e) {
       music.error = errorText(e);
-      note('warn', 'music ' + fileName(music.url) + ' could not start: ' + music.error);
+      note('warn', 'music ' + fileName(music.key) + ' could not start: ' + music.error);
     }
   }
 
-  function musicPlay(url, volume) {
+  function loadStem(url) {
+    if (musicBuffers[url]) return Promise.resolve(musicBuffers[url]);
+    if (!musicLoading[url]) {
+      musicLoading[url] = fetchBuffer(url).then(
+        function (buf) { delete musicLoading[url]; musicBuffers[url] = buf; return buf; },
+        function (e) { delete musicLoading[url]; throw e; }
+      );
+    }
+    return musicLoading[url];
+  }
+
+  // Decoded music is large: keep only this track and the previous one.
+  function forgetOtherTracks(keep) {
+    Object.keys(musicBuffers).forEach(function (u) {
+      if (keep.indexOf(u) < 0) delete musicBuffers[u];
+    });
+  }
+
+  // urlList: 'base|layer1|layer2'. The same track again only changes the
+  // volume (and level); a new track starts from its beginning.
+  function musicPlay(urlList, volume, pad, level) {
+    var urls = String(urlList).split('|').filter(Boolean);
     music.wanted = true;
     music.paused = false;
     music.volume = volume;
-    if (music.gain) music.gain.gain.value = volume;
-    if (music.url === url && (music.buffer || music.loadingUrl === url)) {
+    if (music.master) music.master.gain.value = volume;
+    if (typeof level === 'number') musicLevel(level);
+    if (music.key === urls[0]) {
       resume('music');
       musicUpdate();
       return;
     }
-    stopSource();
-    music.url = url;
-    music.offset = 0;
+    stopSources();
+    if (music.urls.length) previousUrls = music.urls;
+    forgetOtherTracks(urls.concat(previousUrls));
+    music.key = urls[0];
+    music.urls = urls;
+    music.pad = Number(pad) || 0;
+    music.pos = 0;
     music.error = null;
-    music.buffer = musicBuffers[url] || null;
-    if (music.buffer) { resume('music'); musicUpdate(); return; }
-    music.loadingUrl = url;
-    note('info', 'music ' + fileName(url) + ' loading');
-    fetchBuffer(url).then(
+    music.buffers = urls.map(function (u) { return musicBuffers[u] || null; });
+    if (!music.buffers[0]) note('info', 'music ' + fileName(urls[0]) + ' loading');
+    resume('music');
+    var key = music.key;
+    // The base mix first (the music can start with it), then the layers.
+    loadStem(urls[0]).then(
       function (buf) {
-        musicBuffers[url] = buf;
-        if (music.loadingUrl === url) music.loadingUrl = null;
-        if (music.url !== url) return;
-        music.buffer = buf;
+        if (music.key !== key) return;
+        music.buffers[0] = buf;
         musicUpdate();
+        urls.slice(1).forEach(function (u, k) {
+          loadStem(u).then(
+            function (b) {
+              if (music.key !== key) return;
+              music.buffers[k + 1] = b;
+              musicUpdate();
+            },
+            function (e) { note('warn', 'music layer ' + fileName(u) + ' could not load: ' + errorText(e)); }
+          );
+        });
       },
       function (e) {
-        if (music.loadingUrl === url) music.loadingUrl = null;
-        if (music.url !== url) return;
-        music.error = 'could not load ' + fileName(url) + ': ' + errorText(e);
+        if (music.key !== key) return;
+        music.error = 'could not load ' + fileName(key) + ': ' + errorText(e);
         note('warn', 'music ' + music.error);
       }
     );
+  }
+
+  // Intensity 0, 1 or 2: how many layers play over the base mix. Layers
+  // swell in or fade out over about a second; the track never restarts.
+  function musicLevel(level) {
+    level = Math.max(0, Math.min(2, Math.round(Number(level) || 0)));
+    if (level === music.level) return;
+    var up = level > music.level;
+    music.level = level;
+    var c = ctx;
+    music.gains.forEach(function (g, i) {
+      if (!g || i === 0) return;
+      try {
+        g.gain.cancelScheduledValues(c.currentTime);
+        g.gain.setValueAtTime(g.gain.value, c.currentTime);
+        g.gain.setTargetAtTime(layerTarget(i), c.currentTime, up ? 0.25 : 0.6);
+      } catch (e) {
+        g.gain.value = layerTarget(i);
+      }
+    });
   }
 
   // The app is hidden (home button, app switcher, screen off): stop the
   // music and let the device sleep; carry on where it was on return.
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
-      stopSource();
+      stopSources();
       if (ctx && ctx.state === 'running' && ctx.suspend) ctx.suspend().catch(function () {});
       note('info', 'app hidden: sound paused');
     } else {
@@ -500,18 +603,20 @@
     },
     load: function (name, url) { load(name, url); },
     sound: sound,
+    /** musicPlay('base|layer1|layer2', volume, padSeconds, level) */
     musicPlay: musicPlay,
+    musicLevel: musicLevel,
     musicStop: function () {
       if (music.wanted) note('info', 'music stopped');
       music.wanted = false;
       music.paused = false;
-      stopSource();
-      music.offset = 0;
+      stopSources();
+      music.pos = 0;
     },
     musicPause: function () {
       if (!music.wanted || music.paused) return;
       music.paused = true;
-      stopSource();
+      stopSources();
       note('info', 'music paused');
     },
     musicResume: function () {
@@ -526,7 +631,12 @@
         context: ctx ? ctx.state : 'not created',
         sounds: Object.keys(buffers).length,
         music: musicState(),
-        track: music.url ? fileName(music.url) : null,
+        track: music.key ? fileName(music.key) : null,
+        level: music.level,
+        layers: music.sources.filter(Boolean).length,
+        stems: music.buffers.filter(Boolean).length,
+        loop: Math.round(loopLength() * 1000) / 1000,
+        position: ctx && music.sources[0] ? Math.round(positionAt(ctx.currentTime) * 1000) / 1000 : music.pos,
         starts: music.starts,
         error: music.error,
         log: log.slice(),
