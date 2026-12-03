@@ -45,9 +45,8 @@
       var worker = reg.installing;
       if (!worker) return;
       // The first install just caches the app for offline use: it is an
-      // update only if another version was already running. (Safari reports
-      // "installed" after the first worker has taken control, so the
-      // controller cannot be checked then.)
+      // update only if another version was already running (checked now:
+      // by the time it is "installed" the first worker may have taken control).
       var isUpdate = !!navigator.serviceWorker.controller;
       if (isUpdate) emit({ status: 'downloading' });
       worker.addEventListener('statechange', function () {
@@ -184,7 +183,7 @@
 
   function db() {
     return new Promise(function (resolve, reject) {
-      // Some Safari versions never answer the first open: give up after 5 s.
+      // Never wait for ever on storage: give up after 5 s.
       var timer = setTimeout(function () { reject(new Error('IndexedDB did not open')); }, 5000);
       var req = indexedDB.open(DB, 1);
       req.onupgradeneeded = function () { req.result.createObjectStore(STORE); };
@@ -260,8 +259,7 @@
   //
   // All play through one Web Audio context, never through <audio> elements:
   // in an installed app on Android an <audio> element may never finish
-  // starting (its play() promise stays pending), and on iOS <audio> playback
-  // interrupts other sound. One engine behaves the same on every device.
+  // starting (its play() promise stays pending). One engine for everything.
   // Decoded buffers come from fetch(), so the service worker cache serves
   // them offline exactly like every other file.
   var ctx = null;
@@ -283,7 +281,7 @@
 
   function audioContext() {
     if (ctx) return ctx;
-    var C = window.AudioContext || window.webkitAudioContext;
+    var C = window.AudioContext;
     if (!C) { note('warn', 'Web Audio is not available in this browser'); return null; }
     try {
       ctx = new C();
@@ -307,31 +305,15 @@
 
   // Browsers only allow sound after a touch, click or key press: resume the
   // audio context on every one while it is not running (the first touch, and
-  // again after Android or iOS interrupted or suspended it), and play a
-  // silent sound, which iOS needs.
+  // again after Android interrupted or suspended it).
   function unlock(event) {
     var c = audioContext();
     if (!c || c.state === 'running') return;
     resume(event.type);
-    try {
-      var b = c.createBuffer(1, 1, 22050);
-      var src = c.createBufferSource();
-      src.buffer = b;
-      src.connect(c.destination);
-      src.start(0);
-    } catch (e) { note('warn', 'silent unlock sound failed: ' + errorText(e)); }
   }
   ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'keydown'].forEach(function (ev) {
     window.addEventListener(ev, unlock, { capture: true, passive: true });
   });
-
-  function decode(c, data) {
-    return new Promise(function (resolve, reject) {
-      // Callback form for older Safari.
-      var p = c.decodeAudioData(data, resolve, reject);
-      if (p && p.catch) p.catch(reject);
-    });
-  }
 
   function fetchBuffer(url) {
     var c = audioContext();
@@ -341,7 +323,7 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.arrayBuffer();
       })
-      .then(function (data) { return decode(c, data); });
+      .then(function (data) { return c.decodeAudioData(data); });
   }
 
   // Sound effects and piano notes: decoded once, kept by name.
