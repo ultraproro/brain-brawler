@@ -51807,46 +51807,43 @@ return A.u(p.hO(),$async$yj)
 case 4:p.ml()
 case 1:return A.D(q,r)}})
 return A.E($async$yj,r)},
-ml(){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d,c,b,a,a0,a1,a2,a3=this,a4=null,a5=a3.z
-a5.O(0)
-s=a3.Q
+ml(){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=this,c=null,b=d.z
+b.O(0)
+s=d.Q
 s.O(0)
-r=a3.as
+r=d.as
 r.O(0)
-a3.at.O(0)
-for(q=a3.f,q=new A.cr(q,q.r,q.e);q.q();)for(p=q.d.gdZ(),p=p.gU(p);p.q();){o=p.gL()
+d.at.O(0)
+for(q=d.f,q=new A.cr(q,q.r,q.e);q.q();)for(p=q.d.gdZ(),p=p.gU(p);p.q();){o=p.gL()
 if(o.b===B.he)continue
 n=o.c
-m=a3.nC(n)
-l=a3.iA(n)
+m=d.nC(n)
+l=d.iA(n)
 if(m!=null&&l==null)continue
 m=l==null
-k=m?a4:l.a
-j=m?a4:l.b
-i=m?a4:l.c
+k=m?c:l.x
+if(k!=null){j=o.Q
+i=j.a
+h=k.a
+if(i<=h)j=i===h&&j.b>k.b
+else j=!0
+j=!j}else j=!1
+if(j)continue
+j=m?c:l.a
+i=m?c:l.b
+m=m?c:l.c
 h=o.a
-n=k==null?n:k
-k=j==null?o.d:j
-j=i==null?o.e:i
+n=j==null?n:j
+j=i==null?o.d:i
+if(m==null)m=o.e
 i=o.f
-g=o.r
-f=o.w
-e=o.x
-d=o.y
-c=o.z
-b=o.Q
-a=new A.dW(h,n,k,j,i,g,f,e,d,c,b)
-J.cU(a5.aT(i,new A.ak7()),a)
-a0=s.aT(n,new A.ak8())
-a1=a0.i(0,i)
-if(a1==null||A.aIt(a,a1)<0)a0.m(0,i,a)
-a2=m?a4:l.x
-if(o.ay){o=!0
-if(a2!=null){m=b.a
-k=a2.a
-if(m<=k)o=m===k&&b.b>a2.b}}else o=!1
-if(o)J.cU(r.aT(n,new A.ak9()),a)}for(a5=new A.cr(a5,a5.r,a5.e);a5.q();)J.M9(a5.d,A.aSC())
-for(a5=new A.cr(r,r.r,r.e);a5.q();){s=a5.d
+g=new A.dW(h,n,j,m,i,o.r,o.w,o.x,o.y,o.z,o.Q)
+J.cU(b.aT(i,new A.ak7()),g)
+f=s.aT(n,new A.ak8())
+e=f.i(0,i)
+if(e==null||A.aIt(g,e)<0)f.m(0,i,g)
+if(o.ay)J.cU(r.aT(n,new A.ak9()),g)}for(b=new A.cr(b,b.r,b.e);b.q();)J.M9(b.d,A.aSC())
+for(b=new A.cr(r,r.r,r.e);b.q();){s=b.d
 r=J.cK(s)
 r.cJ(s,new A.aka())
 if(r.gG(s)>200)r.qF(s,200,r.gG(s))}},
@@ -54125,7 +54122,7 @@ wc(){var s=0,r=A.F(t.H),q,p=this,o,n,m
 var $async$wc=A.G(function(a,b){if(a===1)return A.C(b,r)
 for(;;)switch(s){case 0:m=p.a.c
 s=3
-return A.u(p.vr("Reset statistics?","This clears "+m.b+"'s learning statistics and game history. Leaderboard scores are kept.","Reset"),$async$wc)
+return A.u(p.vr("Reset statistics?","This clears "+m.b+"'s learning statistics, game history, personal bests and leaderboard scores. It cannot be undone.","Reset"),$async$wc)
 case 3:if(!b){s=1
 break}o=p.c
 if(o==null){s=1
@@ -54442,7 +54439,7 @@ $S:0}
 A.Vn.prototype={
 K(a){var s,r,q,p,o,n,m,l=null,k=A.e_(a),j=a.ah(t.T).f.e,i=j.d,h=i===B.pu||i===B.pv
 i=t.p
-s=A.a([A.a4("App version",l,l,l,l,A.bA(22*k,B.q),l,l),A.X(l,4*k,l),A.a4("Version 1.4.0 (build 10)",B.abY,l,l,l,A.aY(17*k,B.q,B.L),l,l),A.a4(j.gtt(),l,l,l,l,A.aY(13*k,B.a0,B.a1),l,l),B.ae4],i)
+s=A.a([A.a4("App version",l,l,l,l,A.bA(22*k,B.q),l,l),A.X(l,4*k,l),A.a4("Version 1.4.1 (build 11)",B.abY,l,l,l,A.aY(17*k,B.q,B.L),l,l),A.a4(j.gtt(),l,l,l,l,A.aY(13*k,B.a0,B.a1),l,l),B.ae4],i)
 if(j.d!==B.kX){r=6*k
 q=A.X(l,r,l)
 p=12*k

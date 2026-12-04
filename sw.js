@@ -9,7 +9,7 @@
 // deleted. Player data is in local storage and IndexedDB and is never touched.
 'use strict';
 
-const VERSION = '1.4.0+10-00830c67d81f';
+const VERSION = '1.4.1+11-a73c46e743c0';
 const ASSETS = [
   "assets/AssetManifest.bin",
   "assets/AssetManifest.bin.json",
